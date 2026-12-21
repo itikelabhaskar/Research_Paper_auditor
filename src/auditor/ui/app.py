@@ -54,6 +54,8 @@ VENUES = sorted((ROOT / "configs" / "venues").glob("*.json"))
 # Rough cost of one audit, from the set C runs (Gemini 3.8 Flash, citation agent left out).
 # Flash-Lite: one test audit of a set C paper, 33 calls, $0.03.
 COST_PER_AUDIT = {"gemini-3.8-flash": 0.08, "gemini-3.5-flash-lite": 0.03, "gemini-2.5-flash": 0.04}
+DEFAULT_AUDIT_TIMEOUT_S = 600.0
+_TERMINATE_GRACE_S = 5.0
 
 _MD_SPECIAL = str.maketrans({c: f"\\{c}" for c in "\\`*_{}[]<>()#+-.!|~$"})
 
@@ -196,8 +198,30 @@ def show_report(path: Path, key: str) -> None:
 # --- running an audit -----------------------------------------------------------------
 
 
-def run_audit(request: AuditRequest) -> Path | None:
-    """Runs the audit with live progress; returns its report, or None when it failed."""
+def _stop_process(process: subprocess.Popen[str]) -> None:
+    """Terminate a running audit subprocess, escalating to kill if it ignores SIGTERM."""
+    if process.poll() is not None:
+        return
+    try:
+        process.terminate()
+    except OSError:
+        return
+    try:
+        process.wait(timeout=_TERMINATE_GRACE_S)
+    except subprocess.TimeoutExpired:
+        try:
+            process.kill()
+            process.wait(timeout=_TERMINATE_GRACE_S)
+        except OSError:
+            pass
+
+
+def run_audit(
+    request: AuditRequest,
+    *,
+    max_timeout_s: float = DEFAULT_AUDIT_TIMEOUT_S,
+) -> Path | None:
+    """Runs the audit with live progress and a hard timeout; returns its report or None."""
     run_id = new_run_id()
     run_dir = (request.runs_dir or SETTINGS.runs_dir) / run_id
     process = subprocess.Popen(
@@ -218,37 +242,59 @@ def run_audit(request: AuditRequest) -> Path | None:
         for line in process.stdout:
             feed.put(line)
 
-    threading.Thread(target=read, daemon=True).start()
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
     started = time.monotonic()
-    with st.status(f"Auditing ({run_id})...", expanded=True) as status:
-        numbers = st.empty()
-        log = st.empty()
-        while True:
-            while not feed.empty():
-                lines.append(feed.get())
-            now = progress(run_dir, SETTINGS)
-            numbers.markdown(
-                f"**{int(time.monotonic() - started)} s** · {now.calls} model calls · "
-                f"${now.cost_usd:.3f} so far"
-            )
-            log.code(tail(lines) or "starting...", language=None)
-            if process.poll() is not None and feed.empty():
-                break
-            time.sleep(1.0)
-        report = report_of(run_dir)
-        if process.returncode == 0 and report is not None:
-            status.update(
-                label=f"Done in {int(time.monotonic() - started)} s, ${now.cost_usd:.3f}",
-                state="complete",
-                expanded=False,
-            )
-        elif report is not None:
-            status.update(
-                label="Finished with incomplete checks (a limit was reached)", state="error"
-            )
-        else:
-            status.update(label="The audit failed; the log above says why", state="error")
-    return report
+    timed_out = False
+    try:
+        with st.status(f"Auditing ({run_id})...", expanded=True) as status:
+            numbers = st.empty()
+            log = st.empty()
+            while True:
+                while not feed.empty():
+                    lines.append(feed.get())
+                elapsed = time.monotonic() - started
+                now = progress(run_dir, SETTINGS)
+                numbers.markdown(
+                    f"**{int(elapsed)} s** · {now.calls} model calls · ${now.cost_usd:.3f} so far"
+                )
+                log.code(tail(lines) or "starting...", language=None)
+                if process.poll() is not None and feed.empty():
+                    break
+                if elapsed >= max_timeout_s and process.poll() is None:
+                    timed_out = True
+                    _stop_process(process)
+                    reader.join(timeout=1.0)
+                    while not feed.empty():
+                        lines.append(feed.get())
+                    log.code(tail(lines) or "timed out", language=None)
+                    break
+                time.sleep(min(1.0, max(0.01, max_timeout_s - elapsed)))
+            report = report_of(run_dir)
+            if timed_out:
+                status.update(
+                    label=f"The audit timed out after {int(max_timeout_s)} s and was terminated",
+                    state="error",
+                )
+                return None
+            if process.returncode == 0 and report is not None:
+                status.update(
+                    label=f"Done in {int(time.monotonic() - started)} s, ${now.cost_usd:.3f}",
+                    state="complete",
+                    expanded=False,
+                )
+            elif report is not None:
+                status.update(
+                    label="Finished with incomplete checks (a limit was reached)", state="error"
+                )
+            else:
+                status.update(label="The audit failed; the log above says why", state="error")
+        return report
+    finally:
+        _stop_process(process)
+        reader.join(timeout=1.0)
+        if process.stdout is not None:
+            process.stdout.close()
 
 
 # --- page -----------------------------------------------------------------------------

@@ -110,9 +110,12 @@ def decide(
 
     # 4. and 5. Grounded, but not something to report as settled.
     review: list[str] = []
+    has_two_sided_grounding = (
+        bool(need.other) and paper_side is Grounding.FOUND and other_side is Grounding.FOUND
+    )
     if need.absence:
         review.append("it rests on a record not being found, which needs a human to confirm")
-    if finding.uncertain:
+    if finding.uncertain and not has_two_sided_grounding:
         review.append("the specialist marked it uncertain")
     if not finished:
         review.append(f"its check did not finish ({outcome.value})")

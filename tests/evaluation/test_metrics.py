@@ -310,3 +310,23 @@ def test_best_match_assignment_prioritizes_higher_overlap() -> None:
     p_high_match = next(m for p, m in assignments if p is p_high)
     assert p_high_match == lbl
     assert p_low_match is None
+
+
+def test_penalize_unlabelled_originals_counts_original_unlabelled_as_fp() -> None:
+    preds = [
+        flag(ErrorClass.SETTING_MISMATCH, "s4", LR),  # true positive
+        flag(ErrorClass.SETTING_MISMATCH, "s9", LR, variant=PaperVariant.ORIGINAL),  # strict FP
+        flag(ErrorClass.SETTING_MISMATCH, "s10", LR, variant=PaperVariant.INJECTED),  # unlabelled
+    ]
+    default_scores = score(LABELS, preds)
+    assert default_scores.per_class[ErrorClass.SETTING_MISMATCH].false_positives == 0
+    assert default_scores.total.precision == 1.0
+
+    strict_scores = score(LABELS, preds, penalize_unlabelled_originals=True)
+    setting = strict_scores.per_class[ErrorClass.SETTING_MISMATCH]
+    assert (setting.true_positives, setting.false_positives, setting.false_negatives) == (1, 1, 1)
+    assert strict_scores.total.precision == 0.5
+    assert strict_scores.unlabelled == 2
+    assert strict_scores.unlabelled_unique == 2
+    # Setting F1 drops from 2/3 (TP=1, FP=0, FN=1) to 1/2 (TP=1, FP=1, FN=1).
+    assert strict_scores.macro_f1 < default_scores.macro_f1

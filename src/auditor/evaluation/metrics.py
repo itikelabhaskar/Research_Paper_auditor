@@ -8,8 +8,9 @@ is compared after matching:
 - another class than the error label: a false positive of the predicted class and a miss
   of the label's class;
 - a clean control (class "none"): a false positive, and a hit for the false-positive rate;
-- no label at all: an unlabelled flag. It may be a false alarm or a real error already in
-  the paper, so it is counted apart and not scored (D14 adjudicates a sample by hand).
+- no label at all: an unlabelled flag. By default it is counted apart and not scored (D14
+  adjudicates a sample by hand). With `penalize_unlabelled_originals=True`, unlabelled flags
+  on `original` paper variants are counted as false positives for calibrated precision.
 
 Only positive predictions are scored: VERIFIED_FLAG for systems with a verifier, every flag
 for B0, B1 and the full system without its verifier (`Prediction.is_positive`).
@@ -19,7 +20,14 @@ from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 
-from auditor.schemas import ErrorClass, GoldLabel, Prediction, VerificationState, matches
+from auditor.schemas import (
+    ErrorClass,
+    GoldLabel,
+    PaperVariant,
+    Prediction,
+    VerificationState,
+    matches,
+)
 from auditor.schemas.evaluation import is_method_comparison, method_overlap
 
 # The areas of decision D4, for scoring one specialist's classes at a time.
@@ -161,9 +169,14 @@ def score(
     predictions: Sequence[Prediction],
     *,
     classes: Collection[ErrorClass] | None = None,
+    penalize_unlabelled_originals: bool = False,
 ) -> Scores:
     """Scores of the positive predictions (D3 matching). With `classes`, only those
-    classes and the clean controls are scored, as for one specialist's module metrics."""
+    classes and the clean controls are scored, as for one specialist's module metrics.
+
+    When `penalize_unlabelled_originals` is True, unlabelled positive predictions raised
+    on `PaperVariant.ORIGINAL` papers are counted as false positives in their predicted
+    class so precision reflects unlabelled alarms on original papers."""
     scores = Scores()
     in_scope = [
         label
@@ -186,6 +199,9 @@ def score(
         if matched is None:
             scores.unlabelled += 1
             unlabelled.add(_unlabelled_key(prediction))
+            if penalize_unlabelled_originals and prediction.variant is PaperVariant.ORIGINAL:
+                predicted = scores.per_class.setdefault(prediction.error_class, ClassScore())
+                predicted.false_positives += 1
             continue
         unmatched.remove(matched)
         predicted = scores.per_class.setdefault(prediction.error_class, ClassScore())

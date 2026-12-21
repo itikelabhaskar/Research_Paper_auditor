@@ -18,8 +18,9 @@ Rules for the decision, in order:
    human review.
 4. Absence is never proof: a reference that no index lists goes to human review, since a
    missing record alone never makes a verified flag.
-5. A finding its specialist marked uncertain, one from a check that did not finish, and
-   one whose quotes are all from somewhere other than the flagged sentence, go to review.
+5. A finding its specialist marked uncertain (unless both sides have grounded textual
+   evidence), one from a check that did not finish, and one whose quotes are all from
+   somewhere other than the flagged sentence, go to review.
 """
 
 from dataclasses import dataclass

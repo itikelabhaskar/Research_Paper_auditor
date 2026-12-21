@@ -321,6 +321,32 @@ async def test_uncertain_and_unfinished_findings_go_to_review(ctx: RunContext) -
     assert state is VerificationState.NEEDS_HUMAN_REVIEW
 
 
+async def test_two_sided_grounded_finding_is_verified_despite_uncertain(
+    ctx: RunContext, tmp_path: Path
+) -> None:
+    item = finding(ErrorClass.SETTING_MISMATCH, paper_quote(S4), code("lr = 1e-3"), uncertain=True)
+    state, _ = await decide_one(ctx, item, snap=snapshot(tmp_path))
+    assert state is VerificationState.VERIFIED_FLAG
+
+
+async def test_two_sided_anchor_only_uncertain_finding_still_goes_to_review(
+    ctx: RunContext, tmp_path: Path
+) -> None:
+    item = finding(ErrorClass.SETTING_MISMATCH, code("lr = 1e-3"), uncertain=True)
+    state, reason = await decide_one(ctx, item, snap=snapshot(tmp_path))
+    assert state is VerificationState.NEEDS_HUMAN_REVIEW
+    assert "uncertain" in reason
+
+
+async def test_two_sided_grounded_uncertain_unfinished_finding_goes_to_review(
+    ctx: RunContext, tmp_path: Path
+) -> None:
+    item = finding(ErrorClass.SETTING_MISMATCH, paper_quote(S4), code("lr = 1e-3"), uncertain=True)
+    state, reason = await decide_one(ctx, item, TaskOutcome.UNVERIFIABLE, snap=snapshot(tmp_path))
+    assert state is VerificationState.NEEDS_HUMAN_REVIEW
+    assert "did not finish" in reason
+
+
 async def test_a_finding_without_evidence(ctx: RunContext) -> None:
     item = finding(ErrorClass.METHOD_MISMATCH)
     assert (await decide_one(ctx, item))[0] is VerificationState.DROPPED
